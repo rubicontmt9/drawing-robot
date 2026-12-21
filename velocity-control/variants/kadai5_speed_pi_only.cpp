@@ -26,12 +26,28 @@
 #define PAUSE_FOR_COLOR 1           // USE_DRUM 0 のとき: 1 = 色替えの行で止まって S1 を待つ / 0 = 止まらず通しで描く (色はそのまま)
 const double KP = 8.8;              // 課題4 で決めた値
 const double KI = 10.0;
+// 位置の遅れを直す制御 (速度だけの PI だと車輪が 5〜15 cm 遅れて向きが大きくずれたので追加)
+//   出力 = FF (目標速度から決めた出力) + KPP x (目標位置 - 実際の位置) + KV x (目標速度 - 実際の速度)
+#define USE_POS_CTRL 0              // 0 = Lect-3 どおりの速度 PI だけ
+const double KPP = 60.0;            // 位置の遅れ 1 mm につき出力 0.06
+const double KV  = 4.0;             // 速度の差に掛ける (振動を抑える)
+const double FF_GAIN = 2.0;         // 目標速度 [m/s] → 出力 (12/21 の記録: 0.11 m/s に出力 約 0.5 が要った)
+const double FF_DEAD = 0.20;        // 動き出しに要る分
 // ペン切替モジュール (USE_PEN 1 のときだけ使う). ピンと角度は実物に合わせて決める
 // ドラム = SERVO3 (D0). 上下 = SERVO1/2/4 の全部に同じ信号を出す (SERVO1 は接触不良なので 2 か 4 につなぐ)
-const int DRUM_US[4] = { 2210, 1725, 1190, 695 };    // 色 1〜4 の位置 [us]. 実機で合わせた値 (servo_web.html, 2026-12-20)
-const int LIFT_UP_US   = 2320;      // ペン上げ: servo_web.html で合わせた値 (2026-12-21). 設計値は 2190 [+ が腕の上向き]
+const int DRUM_US[4] = { 2380, 1810, 1315, 765 };    // 色 1〜4 の位置 [us]. 実機で合わせた値 (servo_web.html, 2026-12-22)
+const int LIFT_UP_US   = 2310;      // ペン上げ: servo_web.html で合わせた値 (2026-12-22). 設計値は 2190 [+ が腕の上向き]
 const int LIFT_DOWN_US =  810;      // ペン下ろし: 中立から腕を下へ 69°. 実機で確認
-const int DRUM_SETTLE_TICKS = 40;   // ドラムを回してからペンを下ろすまで [20 ms 単位] = 0.8 s
+#if USE_DRUM
+const int DRUM_SETTLE_TICKS = 58;   // ドラムを回してからペンを下ろすまで [20 ms 単位] = 1.16 s (色替えの停止は 2 s)
+#else
+const int DRUM_SETTLE_TICKS = 40;   // S1 を押してからペンを下ろすまで [20 ms 単位] = 0.8 s
+#endif
+// ドラムを回したあと左右に振って, ペンを上下機構の上に落ち着かせる
+const int DRUM_SHAKE_US    = 60;    // 振る幅 [us] (約 6°)
+const int DRUM_SHAKE_START = 25;    // 回し始めてから振り始めるまで [20 ms 単位] = 0.5 s
+const int DRUM_SHAKE_STEP  = 6;     // 片側に振っている時間 [20 ms 単位] = 0.12 s
+const int DRUM_SHAKE_NUM   = 4;     // 振る回数 (右, 左, 右, 左). このあと元の位置に戻す
 // ================
 
 BusOut led(LED1, LED2, LED3, LED4);
@@ -62,6 +78,8 @@ const double LPF_GAMMA      = 0.4;
 double speed_left_ref = 0.0, speed_right_ref = 0.0;
 double speed_left_lpf = 0.0, speed_right_lpf = 0.0;
 double i_left = 0.0, i_right = 0.0;
+double pos_ref_left = 0.0, pos_ref_right = 0.0;   // 目標の車輪の位置 [m] (目標速度の積算)
+long pos_pulse_left = 0, pos_pulse_right = 0;     // 実際の車輪の位置 [パルス]
 int t_cnt = 0;                  // 20 ms のカウンター
 int vpath_idx = 0;              // 軌道データ配列の Index
 int ev_idx = 0;                 // 次に実行するペンの動作
@@ -88,9 +106,22 @@ void pen_lift(bool down) {
 #endif
 }
 
+int drum_color = 0;             // 今選んでいる色
 void pen_color(int c) {
+    drum_color = c;
 #if USE_PEN && USE_DRUM
     servo_drum.pulsewidth_us(DRUM_US[c]);
+#endif
+}
+
+// ドラムを回してから e ティック目の動き: 左右に振って, 最後に元の位置へ戻す
+void drum_shake(int e) {
+#if USE_PEN && USE_DRUM
+    int k = e - DRUM_SHAKE_START;
+    if (k < 0 || k % DRUM_SHAKE_STEP != 0) return;
+    k /= DRUM_SHAKE_STEP;
+    if (k < DRUM_SHAKE_NUM)       servo_drum.pulsewidth_us(DRUM_US[drum_color] + ((k % 2) ? -DRUM_SHAKE_US : DRUM_SHAKE_US));
+    else if (k == DRUM_SHAKE_NUM) servo_drum.pulsewidth_us(DRUM_US[drum_color]);
 #endif
 }
 
@@ -121,6 +152,10 @@ void control_handler() {
     int enc_right = ENC_SIGN_RIGHT * qei_right.getPulses();
     qei_left.reset();
     qei_right.reset();
+    if (running) {                     // 止まっている間 (色替え待ち) に動いた分も数える
+        pos_pulse_left  += enc_left;
+        pos_pulse_right += enc_right;
+    }
     if (!running || paused) {
         motor_left = 0.0f;
         motor_right = 0.0f;
@@ -154,15 +189,30 @@ void control_handler() {
         speed_right_ref = 0.0;
         speed_left_ref  = 0.0;
     }
-    if (pen_down_timer > 0 && --pen_down_timer == 0) {
-        pen_lift(true);
+    if (pen_down_timer > 0) {
+        --pen_down_timer;
+        drum_shake(DRUM_SETTLE_TICKS - pen_down_timer);
+        if (pen_down_timer == 0) pen_lift(true);
     }
     double delta_speed_left  = speed_left_ref  - speed_left_lpf;
     double delta_speed_right = speed_right_ref - speed_right_lpf;
     i_left  += delta_speed_left  * sampling_time;
     i_right += delta_speed_right * sampling_time;
+#if USE_POS_CTRL
+    pos_ref_left  += speed_left_ref  * sampling_time;
+    pos_ref_right += speed_right_ref * sampling_time;
+    double e_left  = pos_ref_left  - pos_pulse_left  * move_per_pulse;
+    double e_right = pos_ref_right - pos_pulse_right * move_per_pulse;
+    double ff_left  = FF_GAIN * speed_left_ref;
+    double ff_right = FF_GAIN * speed_right_ref;
+    if (speed_left_ref  > 0.0) ff_left  += FF_DEAD; else if (speed_left_ref  < 0.0) ff_left  -= FF_DEAD;
+    if (speed_right_ref > 0.0) ff_right += FF_DEAD; else if (speed_right_ref < 0.0) ff_right -= FF_DEAD;
+    double u_left  = ff_left  + KPP * e_left  + KV * delta_speed_left;
+    double u_right = ff_right + KPP * e_right + KV * delta_speed_right;
+#else
     double u_left  = KP * delta_speed_left  + KI * i_left;
     double u_right = KP * delta_speed_right + KI * i_right;
+#endif
     if (u_left  >  1.0) u_left  =  1.0;
     if (u_left  < -1.0) u_left  = -1.0;
     if (u_right >  1.0) u_right =  1.0;
@@ -173,11 +223,47 @@ void control_handler() {
     /*------------------------------------------------------------*/
 }
 
+// 記録をマイコンのフラッシュ (最後の 4 KB) に残す. USB を外して走らせても,
+// あとで USB を挿して S2 を押せば読み出せる (挿したときのリセットで RAM は消えるため).
+#define LOG_FLASH_ADDR 0x0800F000u
+#define LOG_MAGIC      0x4B35u
+#define LOG_FLASH_ROWS 1023
+
+void save_log() {
+    int n = (n_log > LOG_FLASH_ROWS) ? LOG_FLASH_ROWS : n_log;
+    FLASH_EraseInitTypeDef er;
+    uint32_t page_err = 0;
+    er.TypeErase = FLASH_TYPEERASE_PAGES;
+    er.PageAddress = LOG_FLASH_ADDR;
+    er.NbPages = 2;
+    HAL_FLASH_Unlock();
+    HAL_FLASHEx_Erase(&er, &page_err);
+    uint32_t a = LOG_FLASH_ADDR;
+    HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, a, LOG_MAGIC); a += 2;
+    HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, a, (uint16_t)n); a += 2;
+    for (int k = 0; k < n; k++) {
+        HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, a, (uint16_t)log_vr[k]); a += 2;
+        HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, a, (uint16_t)log_vl[k]); a += 2;
+    }
+    HAL_FLASH_Lock();
+}
+
 void dump() {
-    printf("PATH,%d,%d\r\n", MaxNum, n_log);
-    for (int k = 0; k < n_log; k++) {
+    const uint16_t *f = (const uint16_t *)LOG_FLASH_ADDR;
+    int n = n_log;
+    bool from_flash = false;
+    if (n == 0 && f[0] == LOG_MAGIC && f[1] <= LOG_FLASH_ROWS) {   // RAM が空ならフラッシュから
+        n = f[1];
+        from_flash = true;
+    }
+    printf("PATH,%d,%d\r\n", MaxNum, n);
+    for (int k = 0; k < n; k++) {
         // 行番号, 計画 右, 計画 左, 実際 右, 実際 左 [mm/s]
-        printf("P,%d,%d,%d,%d,%d\r\n", k, velo_data[k * 2], velo_data[k * 2 + 1], log_vr[k], log_vl[k]);
+        int vr = from_flash ? (short)f[2 + 2 * k] : log_vr[k];
+        int vl = from_flash ? (short)f[3 + 2 * k] : log_vl[k];
+        int pr = (k < MaxNum) ? velo_data[k * 2] : 0;
+        int pl = (k < MaxNum) ? velo_data[k * 2 + 1] : 0;
+        printf("P,%d,%d,%d,%d,%d\r\n", k, pr, pl, vr, vl);
     }
     printf("END\r\n");
 }
@@ -187,6 +273,8 @@ void wait_release(DigitalIn &sw);
 void run_once() {
     speed_left_lpf = speed_right_lpf = 0.0;
     i_left = i_right = 0.0;
+    pos_ref_left = pos_ref_right = 0.0;
+    pos_pulse_left = pos_pulse_right = 0;
     t_cnt = 0;
     vpath_idx = 0;
     ev_idx = 0;
@@ -223,6 +311,7 @@ void run_once() {
     motor_left = 0.0f;
     motor_right = 0.0f;
     pen_lift(false);
+    save_log();
     led = 0xF;
     dump();
 }

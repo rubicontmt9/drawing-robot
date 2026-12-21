@@ -5,6 +5,10 @@
 
 ![描いた図形](velocity-control/photos/k5_draw.jpg)
 
+- **ソフト**：`velocity-control/`（マイコンのプログラム）、`trajectory-plan/`（軌道計画）
+- **ハード**：`hardware/pen-changer/`（4 色ペン切替機構の 3D データと仕様）
+- **色替えで遊ぶ**：下の「[ソフトのバリエーション](#ソフトのバリエーション)」と「[色を替えて遊ぶ](#色を替えて遊ぶ)」
+
 ## ロボット
 
 | 項目 | 値 |
@@ -14,7 +18,13 @@
 | 車輪径 | 51 mm |
 | 車輪間距離 | 146 mm（タイヤ中心間の実測）。その場回転で合わせた実効値は約 150 mm |
 | エンコーダ | 1 パルスあたり 0.5 mm（4 逓倍） |
-| ペン | 車軸の中央の真上。サーボで上げ下げ |
+| ペン | 車軸の中央の真上。サーボで上げ下げ、ドラムで 4 色を切替 |
+| 制御基板のサーボ端子 | ドラム = SERVO3、上下 = SERVO2 |
+| スイッチ | S1 = スタート／色替え後の再開、S2 = 記録を PC へ送る |
+
+ペン切替機構のしくみ・寸法・3D データは [hardware/pen-changer/README.md](hardware/pen-changer/README.md) にまとめています。
+
+![ペン切替機構](hardware/pen-changer/images/view_iso.png)
 
 ## フォルダ
 
@@ -27,7 +37,8 @@
 | `kadai3.cpp` | 課題3：エンコーダで車輪速度を測る |
 | `kadai4.cpp`, `kadai4_2.cpp`〜`kadai4_4.cpp` | 課題4：速度の P 制御・PI 制御（ゲインを変えて応答を記録） |
 | `kadai5.cpp` | 課題5：速度データに沿って走り、図形を描く（最終版） |
-| `kadai5_speedPI_backup.cpp` | 課題5 の最初の版（速度 PI 制御だけ） |
+| `variants/` | `kadai5.cpp` の設定違い 5 種（下の「ソフトのバリエーション」） |
+| `color_patterns/` | 色の割り当てを変えた `pen_events.h` 5 種（下の「色を替えて遊ぶ」） |
 | `path_data.h`, `pen_events.h` | 0.1 秒ごとの左右の車輪速度と、ペンの上げ下げ・色替えの行 |
 | `servo_center.cpp`, `servo_web.html` | サーボの位置合わせ（ブラウザのスライダから USB シリアルで動かす） |
 | `spin_test/` | その場で 360° 回るだけの速度データ（車輪間距離の確認用） |
@@ -37,6 +48,10 @@
 | `logs/`, `figures/` | 実験の記録（CSV）とグラフ |
 
 `Motor.h`・`QEI.h`・`adrobo.h` は授業で配られたライブラリなので、ここには入れていません。
+
+### `hardware/pen-changer/` 4 色ペン切替機構
+
+3D データ（STL、11 種）、仕様、設計スクリプト、動きのアニメーションです。詳しくは [hardware/pen-changer/README.md](hardware/pen-changer/README.md)。
 
 ### `trajectory-plan/` 軌道計画
 
@@ -66,6 +81,86 @@ python plan_flower.py [倍率] [出力フォルダ] [車輪速度の上限 m/s] 
 ![速度 PI 制御](velocity-control/logs/5_raw_1221_005629.png)
 ![距離のフィードバックあり](velocity-control/logs/5_raw_1221_022244.png)
 
+## ソフトのバリエーション
+
+`kadai5.cpp` の先頭にあるスイッチ（`#define`）を切り替えた版を、`velocity-control/variants/` に置いてあります。
+使いたいものを `main.cpp` として Keil のプロジェクトに置けば、そのままビルドできます。
+
+| ファイル | 色替え | 向いている場面 |
+|---|---|---|
+| `kadai5_manual_color.cpp` | 色替えの行で止まり、LED が点滅。手でペンを替えて S1 で再開 | いちばん確実。好きな色をその場で選べる |
+| `kadai5_auto_drum.cpp` | ドラムをサーボで回して自動で替える。回したあと左右に振ってからペンを下ろす | S1 を 1 回押すだけで 4 色を描ききる |
+| `kadai5_one_pen.cpp` | 替えない。止まらずに 1 本で描ききる | 単色の一筆書き、動きの確認 |
+| `kadai5_no_pen.cpp` | ペンのサーボを動かさない | 走りだけを見る、記録を取る |
+| `kadai5_speed_pi_only.cpp` | 手で替える | 距離のフィードバックを切った比較用（速度 PI 制御だけ） |
+
+切り替えているスイッチは次の 4 つです。
+
+| スイッチ | 意味 |
+|---|---|
+| `USE_PEN` | 1 = ペンのサーボを動かす |
+| `USE_DRUM` | 1 = ドラムもサーボで回す（全自動）／0 = 手で替える |
+| `PAUSE_FOR_COLOR` | `USE_DRUM 0` のとき、1 = 色替えの行で止まって S1 を待つ／0 = 止まらない |
+| `USE_POS_CTRL` | 1 = 距離のフィードバックあり／0 = 速度 PI 制御だけ |
+
+全自動のときのドラムの動きは、次の定数で変えられます。
+
+| 定数 | 今の値 | 意味 |
+|---|---|---|
+| `DRUM_US[4]` | 2380, 1810, 1315, 765 | ドラム 1〜4 番の位置（サーボのパルス幅 us） |
+| `DRUM_SHAKE_US` | 60 | 回したあと左右に振る幅（約 6°）。0 にすると振らない |
+| `DRUM_SHAKE_NUM` | 4 | 振る回数 |
+| `DRUM_SETTLE_TICKS` | 58 | 回してからペンを下ろすまで（20 ms 単位） |
+
+## 色を替えて遊ぶ
+
+絵は 4 つの部分に分かれていて、部分ごとにペンを選べます。
+
+| 順番 | 部分 | 始まる時刻 | 標準の色 |
+|---|---|---|---|
+| 1 | 鉢 | 4.6 秒 | 黒 |
+| 2 | 茎と葉 | 30.7 秒 | 緑 |
+| 3 | 花びら 5 枚 | 54.2 秒 | 赤 |
+| 4 | 中心のうずまき | 72.3 秒 | 黄 |
+
+**手で替える版**（`kadai5_manual_color.cpp`）なら、止まるたびに好きな色のペンを挿すだけです。たとえばこんな組み合わせができます。
+
+| 花 | 鉢 | 茎と葉 | 花びら | 中心 |
+|---|---|---|---|---|
+| 標準 | 黒 | 緑 | 赤 | 黄 |
+| ひまわり | 茶 | 緑 | 黄 | 茶 |
+| 桜 | 茶 | 緑 | ピンク | 黄 |
+| 青い花 | 灰 | 緑 | 青 | 白に近い黄 |
+| 夜の花 | 紺 | 紫 | 水色 | 橙 |
+
+**全自動の版**（`kadai5_auto_drum.cpp`）では、どの部分をドラムの何番で描くかを `pen_events.h` が決めています。
+`velocity-control/color_patterns/` の中から選んで、`pen_events.h` という名前に変えて使ってください。
+
+| ファイル | 鉢・茎と葉・花びら・中心 に使うドラムの番号 | 使い道 |
+|---|---|---|
+| `pen_events_standard.h` | 1・2・3・4 | 標準 |
+| `pen_events_reverse.h` | 4・3・2・1 | ペンを挿し替えずに、色を逆順にする |
+| `pen_events_petal_swap.h` | 1・2・4・3 | 花びらと中心の色を入れ替える |
+| `pen_events_two_pens.h` | 1・1・2・2 | ペン 2 本だけで描く（鉢と茎・花） |
+| `pen_events_one_pen.h` | 1・1・1・1 | 1 本だけで描く |
+
+自分で作るときは、こう打ちます（`--slots` は、鉢・茎と葉・花びら・中心 の順にドラムの番号）。
+
+```
+python make_pen_events.py ../trajectory-plan/scaled_070_L150 --slots 2,2,3,1 --out pen_events.h
+```
+
+絵の大きさを変えたいときは、軌道計画から作り直します（下は 0.5 倍の例）。
+
+```
+cd trajectory-plan
+python plan_flower.py 0.5 scaled_050 0.25 noreturn 0.1502
+cd ../velocity-control
+python make_pen_events.py ../trajectory-plan/scaled_050
+```
+
+動きは `velocity-control/flower_anim.html` をブラウザで開くと、アニメーションで見られます。
+
 ## 分かったこと
 
 - 記録の上では合っていても、紙の上では形が崩れることがありました。原因は、電池ボックスがキャスターに当たって首を振れなくなっていたことでした。
@@ -75,5 +170,5 @@ python plan_flower.py [倍率] [出力フォルダ] [車輪速度の上限 m/s] 
 ## 使い方（課題5）
 
 1. `kadai5.cpp` を `main.cpp` として Keil のプロジェクトに置き、`path_data.h` と `pen_events.h` を同じフォルダに入れてビルド・書き込み。
-2. S1 を押すと 2 秒後に走り出します。色替えの行で止まって LED が点滅したら、ペンを替えて S1 で再開します（`USE_DRUM 1` にすると、ドラムをサーボで回して自動で色を替えます）。
+2. S1 を押すと 2 秒後に走り出します。色替えの行で止まって LED が点滅したら、ペンを替えて S1 で再開します（全自動にするなら `variants/kadai5_auto_drum.cpp` を使います）。
 3. 走行後に USB をつなぎ、`python grab_dump.py` を動かしてから S2 を押すと、記録が `logs/` に保存されます。`python analyze_dump.py` で計画と比べます。
