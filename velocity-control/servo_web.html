@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>サーボ角度合わせ</title>
+<style>
+  :root { --fg:#1d1d1f; --mute:#6b6b70; --line:#e3e3e6; --acc:#2563eb; --bg:#fafafa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 "Meiryo", "Yu Gothic UI", system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.note { color: var(--mute); margin: 0 0 16px; font-size: 13px; }
+  .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: var(--acc); border-color: var(--acc); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  #state { color: var(--mute); font-size: 13px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+  .row { display: grid; grid-template-columns: 70px 1fr 76px 64px 60px; gap: 10px; align-items: center; padding: 6px 0; }
+  .row.active { background: #eef3ff; border-radius: 6px; }
+  .row label { font-weight: bold; }
+  input[type=range] { width: 100%; accent-color: var(--acc); }
+  input[type=number] { width: 100%; font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; text-align: right; }
+  .deg { color: var(--mute); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+  pre { background: #f4f4f6; border-radius: 6px; padding: 10px 12px; margin: 0; font: 13px/1.6 Consolas, monospace; white-space: pre-wrap; }
+  #log { height: 120px; overflow: auto; color: var(--mute); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>サーボ角度合わせ（ドラム / 上下）</h1>
+  <p class="note">基板に servo_center.cpp を書き込んだ状態で使います。Chrome か Edge で開いてください。Tera Term や miniterm で COM ポートを開いていたら、先に閉じてください。</p>
+
+  <div class="bar">
+    <button id="connect" class="primary">接続（COM ポートを選ぶ）</button>
+    <button id="disconnect" disabled>切断</button>
+    <span id="state">未接続</span>
+  </div>
+
+  <section>
+    <h2>ドラム（SERVO3）<span><button data-go="7">ドラム中立</button></span></h2>
+    <div id="drum"></div>
+  </section>
+
+  <section>
+    <h2>上下（SERVO2）<span><button data-go="8">上下中立</button></span></h2>
+    <div id="lift"></div>
+  </section>
+
+  <section>
+    <h2>kadai5.cpp に写す値 <button id="copy">コピー</button></h2>
+    <pre id="code"></pre>
+  </section>
+
+  <section>
+    <h2>基板からの返事</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script>
+const CENTER = 1500, US_PER_DEG = 10;
+// slot: 基板側の番号 (1 = 上, 2 = 下, 3〜6 = 色 1〜4)
+const ROWS = [
+  { slot: 3, name: '色 1', box: 'drum', us: 2380 },
+  { slot: 4, name: '色 2', box: 'drum', us: 1810 },
+  { slot: 5, name: '色 3', box: 'drum', us: 1315 },
+  { slot: 6, name: '色 4', box: 'drum', us: 765 },
+  { slot: 1, name: '上',   box: 'lift', us: 2310 },
+  { slot: 2, name: '下',   box: 'lift', us: 810 },
+];
+let port = null, writer = null, reader = null, activeSlot = null, keepReading = false, readDone = null;
+const $ = (id) => document.getElementById(id);
+
+for (const r of ROWS) {
+  const el = document.createElement('div');
+  el.className = 'row';
+  el.innerHTML = `<label>${r.name}</label>
+    <input type="range" min="500" max="2500" step="5" value="${r.us}">
+    <input type="number" min="500" max="2500" step="5" value="${r.us}">
+    <span class="deg"></span>
+    <button>移動</button>`;
+  $(r.box).appendChild(el);
+  r.el = el;
+  r.range = el.querySelector('input[type=range]');
+  r.num = el.querySelector('input[type=number]');
+  r.deg = el.querySelector('.deg');
+  r.range.addEventListener('input', () => setValue(r, +r.range.value, true));
+  r.num.addEventListener('change', () => setValue(r, +r.num.value, true));
+  el.querySelector('button').addEventListener('click', () => send(r.slot, r.us));
+  setValue(r, r.us, false);
+}
+
+function setValue(r, us, doSend) {
+  us = Math.max(500, Math.min(2500, Math.round(us)));
+  r.us = us;
+  r.range.value = us;
+  if (document.activeElement !== r.num) r.num.value = us;
+  const d = (us - CENTER) / US_PER_DEG;
+  r.deg.textContent = (d >= 0 ? '+' : '') + d.toFixed(1) + '°';
+  updateCode();
+  if (doSend) sendThrottled(r.slot, us);
+}
+
+function updateCode() {
+  const g = (s) => ROWS.find((r) => r.slot === s).us;
+  $('code').textContent =
+    `const int DRUM_US[4] = { ${g(3)}, ${g(4)}, ${g(5)}, ${g(6)} };\n` +
+    `const int LIFT_UP_US   = ${g(1)};\n` +
+    `const int LIFT_DOWN_US = ${g(2)};`;
+}
+
+function markActive(slot) {
+  activeSlot = slot;
+  for (const r of ROWS) r.el.classList.toggle('active', r.slot === slot);
+}
+
+let pending = null, timer = null;
+function sendThrottled(slot, us) {
+  pending = [slot, us];
+  if (timer) return;
+  flush();
+  timer = setInterval(() => { if (pending) flush(); else { clearInterval(timer); timer = null; } }, 40);
+}
+function flush() { const [s, u] = pending; pending = null; send(s, u); }
+
+async function send(slot, us) {
+  markActive(slot);
+  if (!writer) return;
+  try { await writer.write(new TextEncoder().encode(`#${slot},${us}\n`)); }
+  catch (e) { log('送れませんでした: ' + e.message); }
+}
+
+function log(line) {
+  const el = $('log');
+  el.textContent += line + '\n';
+  const lines = el.textContent.split('\n');
+  if (lines.length > 200) el.textContent = lines.slice(-200).join('\n');
+  el.scrollTop = el.scrollHeight;
+}
+
+function onLine(line) {
+  const m = line.match(/^VAL (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)/);
+  if (!m) { if (line.trim()) log(line); return; }
+  const [pos, up, down, d1, d2, d3, d4] = m.slice(1).map(Number);
+  const vals = { 1: up, 2: down, 3: d1, 4: d2, 5: d3, 6: d4 };
+  for (const r of ROWS) if (!(pending && pending[0] === r.slot)) setValue(r, vals[r.slot], false);
+  markActive(pos);
+}
+
+async function readLoop() {
+  const dec = new TextDecoder();
+  let buf = '';
+  while (keepReading && port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value);
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) { onLine(buf.slice(0, i).replace(/\r$/, '')); buf = buf.slice(i + 1); }
+      }
+    } catch (e) { log('読み取りエラー: ' + e.message); break; }
+    finally { reader.releaseLock(); reader = null; }
+  }
+}
+
+$('connect').addEventListener('click', async () => {
+  if (!('serial' in navigator)) { alert('このブラウザは Web Serial に対応していません。Chrome か Edge で開いてください。'); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    $('state').textContent = '接続中';
+    $('connect').disabled = true; $('disconnect').disabled = false;
+    keepReading = true;
+    readDone = readLoop();
+    await writer.write(new TextEncoder().encode('p'));   // 今の値を読む
+  } catch (e) { $('state').textContent = '接続できませんでした: ' + e.message; port = null; writer = null; }
+});
+
+$('disconnect').addEventListener('click', async () => {
+  // 読み取りのループを止めてから (止めないと新しい reader を取り直して閉じられない) ポートを閉じる
+  keepReading = false;
+  if (timer) { clearInterval(timer); timer = null; pending = null; }
+  try {
+    if (reader) await reader.cancel();
+    if (readDone) await readDone;
+    if (writer) { await writer.close().catch(() => {}); writer.releaseLock(); writer = null; }
+    if (port) await port.close();
+  } catch (e) { log('切断でエラー: ' + e.message); }
+  port = null; reader = null; readDone = null;
+  $('state').textContent = '未接続';
+  $('connect').disabled = false; $('disconnect').disabled = true;
+});
+
+for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => send(+b.dataset.go, 0));
+$('copy').addEventListener('click', () => navigator.clipboard.writeText($('code').textContent));
+updateCode();
+</script>
+</body>
+</html>
