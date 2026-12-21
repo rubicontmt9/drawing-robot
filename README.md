@@ -6,7 +6,7 @@
 ![描いた図形](velocity-control/photos/k5_draw.jpg)
 
 - **ソフト**：`velocity-control/`（マイコンのプログラム）、`trajectory-plan/`（軌道計画）
-- **ハード**：`hardware/pen-changer/`（4 色ペン切替機構の 3D データと仕様）
+- **ハード**：`hardware/PC-88M_ASHMEAD/`（4 色ペン切替機構 PC-88M "ASHMEAD" の 3D データと仕様）
 - **色替えで遊ぶ**：下の「[ソフトのバリエーション](#ソフトのバリエーション)」と「[色を替えて遊ぶ](#色を替えて遊ぶ)」
 
 ## ロボット
@@ -18,13 +18,13 @@
 | 車輪径 | 51 mm |
 | 車輪間距離 | 146 mm（タイヤ中心間の実測）。その場回転で合わせた実効値は約 150 mm |
 | エンコーダ | 1 パルスあたり 0.5 mm（4 逓倍） |
-| ペン | 車軸の中央の真上。サーボで上げ下げ、ドラムで 4 色を切替 |
+| ペン | 車軸の中央の真上。PC-88M "ASHMEAD" がサーボで上げ下げし、ドラムで 4 色を切り替える |
 | 制御基板のサーボ端子 | ドラム = SERVO3、上下 = SERVO2 |
 | スイッチ | S1 = スタート／色替え後の再開、S2 = 記録を PC へ送る |
 
-ペン切替機構のしくみ・寸法・3D データは [hardware/pen-changer/README.md](hardware/pen-changer/README.md) にまとめています。
+ペン切替機構 PC-88M "ASHMEAD" のしくみ・寸法・3D データは [hardware/PC-88M_ASHMEAD/README.md](hardware/PC-88M_ASHMEAD/README.md) にまとめています。
 
-![ペン切替機構](hardware/pen-changer/images/view_iso.png)
+![PC-88M "ASHMEAD"](hardware/PC-88M_ASHMEAD/images/view_iso.png)
 
 ## フォルダ
 
@@ -49,9 +49,9 @@
 
 `Motor.h`・`QEI.h`・`adrobo.h` は授業で配られたライブラリなので、ここには入れていません。
 
-### `hardware/pen-changer/` 4 色ペン切替機構
+### `hardware/PC-88M_ASHMEAD/` 4 色ペン切替機構 PC-88M "ASHMEAD"
 
-3D データ（STL、11 種）、仕様、設計スクリプト、動きのアニメーションです。詳しくは [hardware/pen-changer/README.md](hardware/pen-changer/README.md)。
+3D データ（STL、11 種）、仕様、設計スクリプト、動きのアニメーションです。詳しくは [hardware/PC-88M_ASHMEAD/README.md](hardware/PC-88M_ASHMEAD/README.md)。
 
 ### `trajectory-plan/` 軌道計画
 
